@@ -4876,6 +4876,129 @@ function printAwards(){
     <h1>${esc(evTitle())} — award order</h1><h2 class="first">What to order — by level, award and place</h2>${tbl(b)}<h2>By competition</h2>${tbl(a)}<h2>Award rules</h2>${tbl(ru)}</body></html>`;
   const w = window.open('', '_blank'); if (!w) return toast('Can’t open the print view here — use the website or the laptop file.'); w.document.open(); w.document.write(html); w.document.close();
 }
+/* ---------- Results for Sara (after the feis) ----------
+   Three documents for the organizer to send to teachers, made from the app's own scoring (judgeResults / overall / roundResults):
+   1 Championship score breakdown (Open & Prelim: every adjudicator's marks, rank and points; Open round awards)
+   2 Championship placings (Open then Prelim, every dancer and final place)
+   3 Premiere Prizes, solos, award reels and céilí (every dancer, score and place)
+   Each is an Excel workbook (XW.book) and a print view to save as PDF. Only number, name, age and school —
+   never birth dates, tabulation notes or sheet photos. */
+const SARA_DOCS = [
+  { k:'breakdown', t:'Championship score breakdown', f:'Championship-score-breakdown', d:'Open and Preliminary Championship: each adjudicator’s marks, rank and points, the total and final place. Open round awards included.', wide:true },
+  { k:'placings', t:'Championship placings', f:'Championship-placings', d:'Open then Prelim, every age group, every dancer with their final place.' },
+  { k:'solos', t:'Premiere Prizes, solos, award reels and céilí', f:'Premiere-solos-award-reels-ceili', d:'Every other competition, every dancer with their score and place. Céilí teams by number and school.' },
+];
+function saraDocs(){
+  const reg = state.reg, byId = new Map((reg ? reg.dancers : []).map(d => [d.id, d]));
+  // a dancer added by hand at the feis has no registration link: use the registration with the same number and the same name
+  const regOf = d => { if (d.team || !reg) return null; return byId.get(d.rid) || reg.dancers.find(x => String(x.no) === String(d.no) && x.name === d.name) || null; };
+  const ageOf = (c, d) => { const r = regOf(d); return r && c.gen ? ageFor(r, c.gen.key) : ''; };
+  const short = n => String(n || '').replace(/ \(.*\)$/, '').replace(/ round$/i, '');
+  const val = v => { const n = num(v); return isNaN(n) ? (v == null ? '' : String(v)) : n; };
+  const pl = r => r.place == null ? '' : ord(r.place) + (r.tie ? '=' : '');
+  const evOrder = c => { const e = c.gen && regEvent(c.gen.key); return e ? (e.order ?? 99) : 99; };
+  const comps = pcAllComps().filter(c => c.gen && !isDemo(c) && !isBlankComp(c) && live(c).length)
+    .sort((a, b) => evOrder(a) - evOrder(b) || (a.gen.from ?? 0) - (b.gen.from ?? 0));
+  const ofKey = (...ks) => comps.filter(c => ks.includes(c.gen.key));
+  const sub = c => `${dayName(c.gen.day || compDay(c))} · ${live(c).length} ${c.gen.ceili ? 'team' : 'dancer'}${live(c).length === 1 ? '' : 's'} · ${c.judges.length > 1 ? 'Adjudicators' : 'Adjudicator'}: ${c.judges.join(', ')}`;
+  const orderedRows = o => [...o.ranked, ...o.rows.filter(r => !r.complete)];
+  const notDone = (c, o) => o.rows.some(r => !r.complete) ? [`Marks are not complete for ${o.rows.filter(r => !r.complete).map(r => r.d.no).join(', ')}, so no place is shown for them.`] : [];
+  const tbNotes = (c, o) => { const out = [];
+    Object.values(c.tieBreak || {}).forEach(ids => { const rs = ids.map(id => o.ranked.find(r => r.d.id === id)).filter(r => r && r.broken); if (rs.length < 2) return;
+      out.push(`Tie on total points broken by the organizers with the modern set rule, confirmed with the adjudicators: ${rs.map(r => `${r.d.no} placed ${ord(r.place)}`).join(', ')}.`);
+      rs.filter(r => r.adj).forEach(r => out.push(`Total points for ${r.d.no} shown as ${fmt(r.total)} (from ${fmt(r.total0)}) to reflect the tie-break.`)); });
+    c.judges.forEach((jn, j) => Object.values((c.jTieBreak || {})[j] || {}).forEach(ids => out.push(`${jn} broke their own tie: ${ids.map(id => (c.dancers.find(d => d.id === id) || {}).no).join(' ahead of ')}.`)));
+    return out; };
+  const SHARE = 'Points: 1st 100, 2nd 75, 3rd 65, 4th 60, 5th 56, 6th 53, 7th 50, 8th 47 and on down. When an adjudicator gives the same total to two or more dancers, they share the points for the places they cover (two dancers tied for 3rd each get (65 + 60) ÷ 2 = 62.5). “=” marks a tie.';
+
+  // ---- 1 Championship score breakdown
+  const breakdownBlock = c => {
+    const o = overall(c), rn = (c.roundNames || []).slice(0, c.rounds).map(short), per = rn.length + 3;
+    const head = [['', '', '', '', ...c.judges.flatMap(j => [j, ...Array(per - 1).fill('')]), '', ''],
+      ['No.', 'Name', 'Age', 'School', ...c.judges.flatMap(() => [...rn, 'Total', 'Rank', 'Points']), 'Total points', 'Place']];
+    const rows = orderedRows(o).map(r => [r.d.no, r.d.name, ageOf(c, r.d), r.d.school, ...c.judges.flatMap((_, j) => { const e = ((c.scores[j] || {})[r.d.id] || {}).r || [], x = o.jr[j][r.d.id] || {};
+      return [...rn.map((_, i) => val(e[i])), x.total ?? '', x.rank == null ? '' : x.rank + (x.tie ? '=' : ''), x.pts ?? '']; }), r.complete ? r.total : '', pl(r)]);
+    const blk = { title: shortName(c), sub: sub(c), head, rows, notes: [...tbNotes(c, o), ...notDone(c, o)], group: per, lead: 4 };
+    const extra = [];
+    if (hasRoundAwards(c)) roundAwardRounds(c).forEach(ri => { const R = roundResults(c, ri), one = R.judge != null;
+      if (!R.ok) return extra.push({ title: `${shortName(c)} — ${short(c.roundNames[ri])} round awards`, sub: 'Marks not complete', head: [['Place', 'No.', 'Name', 'Age', 'School']], rows: [] });
+      extra.push({ title: `${shortName(c)} — ${short(c.roundNames[ri])} round awards`, sub: one ? `Placed by ${c.judges[R.judge]} (${short(c.roundNames[ri]).toLowerCase()} round marks)` : 'Placed by all adjudicators combined',
+        head: [['Place', 'No.', 'Name', 'Age', 'School', one ? 'Mark' : 'Points']],
+        rows: R.list.map(r => [ord(r.place) + (r.tie ? '=' : ''), r.d.no, r.d.name, ageOf(c, r.d), r.d.school, one ? val((((c.scores[R.judge] || {})[r.d.id] || {}).r || [])[ri]) : r.total]), small: true }); });
+    return [blk, ...extra];
+  };
+  const breakdown = { ...SARA_DOCS[0], intro: [SHARE, 'Rows are in order of final place. Dancers who did not dance are left out.'],
+    sheets: [['Open Championship', ofKey('oc')], ['Preliminary Championship', ofKey('pc')]].filter(([, cs]) => cs.length).map(([name, cs]) => ({ name, blocks: cs.flatMap(breakdownBlock) })) };
+
+  // ---- 2 Championship placings
+  const placingsBlock = c => { const o = overall(c);
+    return { title: shortName(c), sub: sub(c), head: [['No.', 'First name', 'Last name', 'Age', 'School', 'Place']],
+      rows: orderedRows(o).map(r => { const [l, f] = lastFirst(r.d.name); return [r.d.no, f, l, ageOf(c, r.d), r.d.school, pl(r)]; }), notes: notDone(c, o), small: true }; };
+  const placings = { ...SARA_DOCS[1], intro: ['Every dancer who danced, in order of final place. Places come from the same calculation as the score breakdown.'],
+    sheets: [{ name: 'Championship placings', blocks: [...ofKey('oc'), ...ofKey('pc')].map(placingsBlock) }] };
+
+  // ---- 3 Premiere Prizes, solos, award reels and céilí
+  const soloBlock = c => { const o = overall(c), team = !!c.gen.ceili, rn = (c.roundNames || []).slice(0, c.rounds).map(short), J = c.judges.length;
+    const marks = rn.length > 1 ? [...rn, 'Total'] : [rn[0] && rn[0] !== 'Mark' ? rn[0] : 'Score'];
+    const lead = team ? ['Team no.', 'School'] : ['No.', 'Name', 'Age', 'School'];
+    const head = J > 1 ? [[...lead.map(() => ''), ...c.judges.flatMap(j => [j, ...Array(marks.length).fill('')]), '', ''], [...lead, ...c.judges.flatMap(() => [...marks, 'Points']), 'Total points', 'Place']]
+      : [[...lead, ...marks, 'Place']];
+    const rows = orderedRows(o).map(r => { const who = team ? [r.d.no, r.d.school] : [r.d.no, r.d.name, ageOf(c, r.d), r.d.school];
+      const jm = j => { const e = ((c.scores[j] || {})[r.d.id] || {}).r || [], x = o.jr[j][r.d.id] || {}; return rn.length > 1 ? [...rn.map((_, i) => val(e[i])), x.total ?? ''] : [val(e[0])]; };
+      return J > 1 ? [...who, ...c.judges.flatMap((_, j) => [...jm(j), (o.jr[j][r.d.id] || {}).pts ?? '']), r.complete ? r.total : '', pl(r)] : [...who, ...jm(0), pl(r)]; });
+    return { title: shortName(c), sub: sub(c), head, rows, notes: [...tbNotes(c, o), ...notDone(c, o)], group: J > 1 ? marks.length + 1 : 0, lead: lead.length, small: J === 1 }; };
+  const lv = c => { const k = c.gen.key; return c.gen.ceili || /^c\d/.test(k) ? 'Céilí' : /prem$|^ocp$/.test(k) ? 'Premiere Prizes' : k === 'tnn' ? 'Tír na nÓg' : /^ba-/.test(k) ? 'Beginner A' : /^bb-/.test(k) ? 'Beginner B' : /^int-/.test(k) ? 'Intermediate' : 'Other'; };
+  const rest = comps.filter(c => !['oc', 'pc'].includes(c.gen.key));
+  const solos = { ...SARA_DOCS[2], intro: ['Every dancer who danced, with their score and place as scored (including those not placed on the day). Dancers who did not dance are left out.', 'Céilí: Saturday’s 4 Hand and 8 Hand were world qualifiers, scored by three adjudicators with Irish points as in the championships. Teams are shown by number and school.'],
+    sheets: ['Premiere Prizes', 'Tír na nÓg', 'Beginner A', 'Beginner B', 'Intermediate', 'Céilí', 'Other'].map(name => ({ name, blocks: rest.filter(c => lv(c) === name).map(soloBlock) })).filter(s => s.blocks.length) };
+
+  return [breakdown, placings, solos];
+}
+function saraBook(doc){
+  // styles (XW): 0 normal · 1 header · 2 title · 3 note · 5 section · 7 bordered
+  return doc.sheets.map((sh, si) => {
+    const rows = [], st = [], W = Math.max(6, ...sh.blocks.flatMap(b => [...b.head.map(h => h.length)]));
+    const push = (r, s) => { rows.push(r); st.push(s); };
+    if (si === 0) { push([`${evTitle()} — ${doc.t}`], 2); doc.intro.forEach(t => push([t], 0)); push([], null); }   // notes unwrapped (style 0) so they run across the empty cells
+    sh.blocks.forEach(b => { push([b.title], 5); push([b.sub], 0); b.head.forEach(h => push(h, 1)); b.rows.forEach(r => push(r, 7)); (b.notes || []).forEach(t => push([t], 0)); push([], null); });
+    const name = sh.blocks[0] && sh.blocks[0].lead === 2 ? ['Team no.', 'School'] : null;
+    const widths = Array.from({ length: W }, (_, i) => name ? (i === 1 ? 32 : 11) : i === 1 ? 24 : i === 2 && doc.k === 'placings' ? 16 : i === 3 ? (doc.k === 'placings' ? 6 : 30) : i === 4 && doc.k === 'placings' ? 30 : 9);
+    return { name: sh.name.slice(0, 31), rows, rowStyle: st, widths, freeze: false, tab: si === 0 };
+  });
+}
+function saraHTML(doc){
+  const cell = v => esc(v == null ? '' : typeof v === 'number' ? fmt(v) : v);
+  const table = b => { const g = b.group || 0, L = b.lead || 0, edge = i => g && i >= L && (i - L) % g === 0;
+    return `<table class="${b.small ? 'sm' : ''}"><thead>${b.head.map((h, hi) => {
+      if (b.head.length > 1 && hi === 0) { const cells = []; for (let i = 0; i < h.length; i++) { if (g && i >= L && i < h.length - 2 && (i - L) % g === 0) { cells.push(`<th colspan="${g}" class="jn">${esc(h[i])}</th>`); i += g - 1; } else cells.push('<th class="blank"></th>'); } return `<tr>${cells.join('')}</tr>`; }
+      return `<tr>${h.map((v, i) => `<th class="${edge(i) ? 'ed' : ''}">${esc(v)}</th>`).join('')}</tr>`; }).join('')}</thead>
+      <tbody>${b.rows.map(r => `<tr>${r.map((v, i) => `<td class="${edge(i) ? 'ed' : ''}${typeof v === 'number' || i === 0 || i === r.length - 1 ? ' n' : ''}">${cell(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`; };
+  const body = doc.sheets.map((sh, si) => `<h2 class="${si ? '' : 'first'}">${esc(sh.name)}</h2>${sh.blocks.map(b => `<div class="blk"><h3>${esc(b.title)}</h3><div class="sub">${esc(b.sub)}</div>${table(b)}${(b.notes || []).map(t => `<div class="note">${esc(t)}</div>`).join('')}</div>`).join('')}`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(evTitle())} — ${esc(doc.t)}</title><style>
+    @page { size: letter ${doc.wide ? 'landscape' : 'portrait'}; margin: .4in; } body { font-family: Arial, sans-serif; font-size:${doc.wide ? '7.6pt' : '9pt'}; margin:0; color:#111; }
+    .bar { padding:10px; background:#f4f6f9; border-bottom:1px solid #ddd; font-size:11pt; } @media print { .bar { display:none; } }
+    h1 { font-size:15pt; margin:.1in 0 4px; color:#5a1a2a; } .intro { color:#444; margin:2px 0; font-size:8.5pt; }
+    h2 { font-size:13pt; margin:.2in 0 6px; page-break-before:always; color:#5a1a2a; border-bottom:2px solid #b5203a; padding-bottom:2px; } h2.first { page-break-before:auto; }
+    .blk { break-inside:avoid; page-break-inside:avoid; margin:0 0 14px; } h3 { font-size:10.5pt; margin:8px 0 1px; } .sub { color:#555; font-size:8pt; margin-bottom:3px; }
+    table { border-collapse:collapse; width:100%; } table.sm { width:auto; min-width:70%; } th { background:#ece8f3; border:1px solid #999; padding:2px 4px; text-align:left; font-size:.95em; } th.jn { text-align:center; background:#d9d1e8; } th.blank { background:none; border:none; }
+    td { border:1px solid #ccc; padding:2px 4px; } td.n { text-align:right; white-space:nowrap; } .ed { border-left:2px solid #777; } tr:nth-child(even) td { background:#faf9fc; }
+    .note { font-size:8pt; color:#444; font-style:italic; margin-top:3px; } thead { display:table-header-group; } tr { break-inside:avoid; }
+  </style></head><body><div class="bar"><button onclick="print()">Print / Save as PDF</button> ${esc(doc.t)}</div>
+  <h1>${esc(evTitle())} — ${esc(doc.t)}</h1>${doc.intro.map(t => `<div class="intro">${esc(t)}</div>`).join('')}${body}</body></html>`;
+}
+const saraFile = (doc, ext) => `${(state.settings.eventName || 'feis').replace(/[^\w ]+/g, '').trim().replace(/\s+/g, '-')}-${doc.f}.${ext}`;
+function saraExcel(k){
+  const doc = saraDocs().find(d => d.k === k); if (!doc) return;
+  if (!doc.sheets.length) return toast('No finished competitions for this document yet.');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(XW.book(saraBook(doc))); a.download = saraFile(doc, 'xlsx');
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  toast(`${doc.t} downloaded as Excel.`);
+}
+function saraPrint(k){
+  const doc = saraDocs().find(d => d.k === k); if (!doc) return;
+  const w = window.open('', '_blank'); if (!w) return toast('Can’t open the print view here — use the website or the laptop file.');
+  w.document.open(); w.document.write(saraHTML(doc)); w.document.close();
+}
 function printLineups(comps, opts){
   if (!(opts && opts.html) && comps.length) pcMark(comps, 'lineups');
   const reg = state.reg, byRid = new Map((reg ? reg.dancers : []).map(d => [d.id, d]));
@@ -4981,6 +5104,7 @@ const PC_WHAT = [
   { k:'roster',  g:'Dancers', t:'Dancer lists', i:'👥', kind:'dancer', d:'Lists grouped by school, age, event or competition.' },
   { k:'pickup',  g:'Awards', t:'Award pickup list', i:'🎁', kind:'pickup', d:'Awards waiting to be collected (or already collected), by dancer.' },
   { k:'awards',  g:'Awards', t:'Award order', i:'🛒', kind:'none', d:'How many medals, trophies and sashes to order, by level and place.' },
+  { k:'sara',    g:'After the feis', t:'Results for Sara', i:'📊', kind:'sara', d:'The three results documents for the organizer to send to teachers. Each downloads as Excel; the print view saves it as a PDF.' },
   { k:'schedule',g:'Schedule', t:'Running order', i:'🗓', kind:'sched', d:'The day’s running order with estimated times and a QR code per competition.' },
   { k:'timeline',g:'Schedule', t:'Timeline', i:'📊', kind:'sched', d:'The day drawn as a timeline, one column per stage.' },
 ];
@@ -5075,10 +5199,17 @@ function printCenter(preset = {}){
       const reg = state.reg, schools = reg ? [...new Set(reg.dancers.map(d => schoolOf(reg, d)))].sort((a, b) => a.localeCompare(b)) : [];
       h += `<div class="row pzF">${sel('puTab', [['not','Not picked up yet'],['got','Already picked up']], o.puTab, 'Show')}${schools.length ? sel('school', [['all','All schools'], ...schools.map(s => [s, s])], o.school, 'School') : ''}</div>`;
       n = 1;
+    } else if (W.kind === 'sara') {
+      h += `<div class="pzSara">${SARA_DOCS.map((d, i) => `<div style="margin:10px 0;padding:8px 10px;border:1px solid #ddd;border-radius:8px"><b>${i + 1}. ${esc(d.t)}</b><div class="muted" style="margin:2px 0 6px">${esc(d.d)}</div>
+        <button class="mini" data-sx="${d.k}">⬇ Excel</button> <button class="mini" data-sp="${d.k}">🖨 PDF / print view</button></div>`).join('')}
+        <div class="muted">Made from the app’s own scoring: number, name, age and school only (no birth dates, notes or photos). Keep these files out of GitHub.</div></div>`;
+      n = 1;
     } else n = 1;
     body.innerHTML = h;
     cnt.innerHTML = noun ? (n ? `<b>${n}</b> ${noun}${n === 1 ? '' : 's'}${pages ? ` · about ${pages} page${pages === 1 ? '' : 's'}` : ''}` : 'Nothing to print') : '';
-    go.disabled = !n; go.textContent = noun && n ? `🖨 Print ${n} ${noun}${n === 1 ? '' : 's'}` : '🖨 Print';
+    go.disabled = !n; go.textContent = noun && n ? `🖨 Print ${n} ${noun}${n === 1 ? '' : 's'}` : W.kind === 'sara' ? '⬇ All 3 as Excel' : '🖨 Print';
+    body.querySelectorAll('[data-sx]').forEach(b => b.onclick = () => saraExcel(b.dataset.sx));
+    body.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => saraPrint(b.dataset.sp));
     body.querySelectorAll('[data-pzw]').forEach(b => b.onclick = () => { o.what = b.dataset.pzw; o.off = new Set(); if (o.what === 'results' && o.status === 'todo') o.status = 'new'; else if (o.what !== 'results' && o.status === 'new' && !o.ids) o.status = 'todo'; draw(); });
     body.querySelectorAll('[data-pz]').forEach(i => { const f = () => { o[i.dataset.pz] = i.value; if (i.dataset.pz === 'level') o.event = 'all'; if (i.dataset.pz === 'day') o.block = 'all'; o.off = new Set(); draw(); };
       if (i.tagName === 'SELECT') i.onchange = f; else i.onchange = f; });
@@ -5093,6 +5224,7 @@ function printCenter(preset = {}){
       else if (o.what === 'roster') printRoster(pcDancerPred(o), o.group);
       else if (o.what === 'pickup') { const keep = { tab: puView.tab, q: puView.q }; puView.tab = o.puTab; puView.q = o.school === 'all' ? '' : o.school; try { printPuList(); } finally { Object.assign(puView, keep); } }
       else if (o.what === 'awards') printAwards();
+      else if (o.what === 'sara') SARA_DOCS.forEach((d, i) => setTimeout(() => saraExcel(d.k), i * 800));
       else if (o.what === 'schedule') printSchedule(o.sday, o.stage.split('|')[0]);
       else if (o.what === 'timeline') printTimeline(o.sday, o.stage.split('|')[0]);
       if (W.kind === 'comp') draw();   // the printed ones drop off the "not printed yet" list
